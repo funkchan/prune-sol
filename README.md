@@ -1,2 +1,48 @@
-# prune-sol
-Solana portfolio tax-loss harvesting analyzer with pool-depth checks and swap planning
+# Prune
+
+Prune is a read-only Solana tax-loss harvesting **preview**. It estimates tax savings and pool slippage, obtains Jupiter replacement quotes when available, and exports an estimated Form 8949-style CSV. It does not connect a wallet, sign, trade, or file taxes.
+
+## Run locally
+
+Requires Node.js 22.6 or later and npm.
+
+```sh
+npm install
+cp .env.example .env.local
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). An empty wallet shows clearly labeled demo data. For live analysis configure the server-only keys:
+
+- `ALCHEMY_API_KEY`: Alchemy Solana mainnet RPC key.
+- `COINGECKO_API_KEY`: CoinGecko Pro or Demo API key with access to the onchain price, pool, and OHLCV endpoints. The server tries Pro and then Demo authentication on authorization failure; endpoint availability, historical coverage and rate limits depend on your plan.
+
+Never put these keys in `NEXT_PUBLIC_` variables, source control, or client code. Do not enter a private key or seed phrase. Your public wallet address is sent to Alchemy; token mints and trade sizes are sent to CoinGecko and Jupiter for market data and quotes.
+
+## Method and limitations
+
+- The live preview fetches the SOL balance, standard SPL token accounts, up to 100 recent wallet signatures, and up to 20 signatures per token account for the first 10 token accounts. It deduplicates and fetches at most 100 parsed transactions in paced batches. Owner token-balance changes and fee-adjusted native SOL changes are treated as acquisitions or disposals. This is **not** protocol-level swap decoding: transfers, internal moves, account rent, fees, wrapped SOL conversions, Token-2022, closed or additional token accounts, older transactions, and missing transactions can make history incomplete. Transfers do not necessarily establish a new cost basis. Native SOL and wrapped SOL are tracked separately.
+- For each observed acquisition, the open of that UTC day's CoinGecko onchain pool OHLCV candle estimates basis. It is not the execution price or an inherited transfer basis. If the daily candle is unavailable (including plan or pool-history limits), that asset is excluded with a warning. FIFO or HIFO matches observed disposals against observed acquisitions. Unknown acquisitions are excluded; an asset is excluded if observed lots exceed the actual balance or a disposal cannot be matched. At most six assets with observed acquisitions are processed. A missing lot is not evidence that no loss exists.
+- Spot prices, 24-hour change, pool information, and daily candles are cached on the server for 15 minutes. Pool depth uses the deepest of the first page of CoinGecko's ranked pools; the API does not sort solely by liquidity and a deeper pool may be absent from that page. Slippage is `trade USD / (0.5 × pool liquidity USD + trade USD)`, multiplied by trade value. The gate skips when estimated slippage is **greater than or equal to** estimated tax savings, and blocks missing liquidity. This approximation ignores actual pool reserves, fees, market movement, routing, and combined trades.
+- Holding periods of up to 365 days use the selected short-term rate (default 24%); longer periods use the selected long-term rate (default 15%). These are simplified estimates, not guaranteed tax credits or determinations of applicable tax treatment.
+- Replacement candidates are static, same-sector heuristics for a small set of tokens, **not measured correlations** or recommendations. Harvestable lots with a known candidate request a live Jupiter Lite quote. Unavailable quotes are explicitly labeled; unsupported tokens have no candidate. Quotes are indicative and expire. Prices and quantity conversions may be rounded.
+- Empty input uses demo data. A live scan with no observed loss lots and no identified gaps also shows demo data with an explanatory warning. An incomplete scan remains a live preview and does not imply the wallet has no losses.
+- The CSV contains unsold **estimates**, not completed Form 8949 dispositions. Harvest-only and all-loss-lot filters are available. Reconcile all transactions, ownership, holding periods, fees, disposal dates, proceeds, adjustments and actual cost basis with your CPA before filing.
+
+Prune is not tax, legal, or investment advice.
+
+## API and checks
+
+- `GET /api/health`: service status and whether both live-scan keys are configured; never returns keys.
+- `POST /api/scan`: `{ "wallet": "" | "demo" | "<Solana address>", "rates": { "shortTerm": 0.24, "longTerm": 0.15 }, "method": "FIFO" | "HIFO" }`.
+- `POST /api/export/csv?filter=harvest|all`: `{ "lots": [...], "rates": { "shortTerm": 0.24, "longTerm": 0.15 }, "asOf": "<scan timestamp>" }`. The server recomputes the gate from supplied lots; no live data is refreshed during export.
+
+```sh
+npm run test
+npx tsc --noEmit
+npm run build
+```
+
+The dependency overrides pin patched PostCSS for Next.js 15 and Jayson 5 for the Solana client. Jayson 5 is outside the Solana package's declared version range; the RPC compatibility test covers the single and batch requests used by this app. Revisit these overrides when upstream updates its dependencies.
+
+The optional `bufferutil@4.2.0` and `utf-8-validate@6.1.0` native install scripts are approved in `package.json` for WebSocket performance. The approvals are version-pinned; review future versions before approving their scripts. JavaScript fallbacks are available when native modules cannot be installed.

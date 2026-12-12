@@ -1,0 +1,51 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { CoinGeckoClient } from "../src/lib/coingecko.ts";
+import { quoteReplacements } from "../src/lib/jupiter.ts";
+import { scanLots } from "../src/lib/harvest-engine.ts";
+
+test("CoinGecko switches to Demo headers and requests a matching daily candle", async () => {
+  const original = globalThis.fetch;
+  const calls: { url: string; headers: Headers; revalidate: number | false | undefined }[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    calls.push({ url, headers, revalidate: init?.next?.revalidate });
+    if (url.startsWith("https://pro-api.")) return new Response("denied", { status: 401 });
+    if (url.includes("/token_price/")) return Response.json({ data: { attributes: { token_prices: { mint: "2.5" }, h24_price_change_percentage: { mint: "-3.1" } } } });
+    if (url.includes("/ohlcv/")) return Response.json({ data: { attributes: { ohlcv_list: [[1735689600, 3.75, 4, 3, 3.9, 100]] } } });
+    return Response.json({ data: [{ attributes: { address: "pool", reserve_in_usd: "5000" }, relationships: { base_token: { data: { id: "solana_mint" } }, quote_token: { data: { id: "solana_other" } } } }], included: [{ id: "solana_mint", type: "token", attributes: { name: "Token", symbol: "TOK" } }] });
+  };
+  try {
+    const client = new CoinGeckoClient("test-key");
+    assert.deepEqual(await client.spotPrice("mint"), { price: 2.5, change24h: -3.1 });
+    assert.equal((await client.poolDepth("mint"))?.liquidityUsd, 5000);
+    assert.equal(await client.priceAtTimestamp("pool", "mint", 1735690200), 3.75);
+    assert.equal(calls[0].headers.get("x-cg-pro-api-key"), "test-key");
+    assert.equal(calls[1].headers.get("x-cg-demo-api-key"), "test-key");
+    assert.equal(calls.length, 4);
+    assert.ok(calls.every((call) => call.revalidate === 900));
+    assert.match(calls[3].url, /before_timestamp=1735689600/);
+    assert.match(calls[3].url, /token=mint/);
+  } finally { globalThis.fetch = original; }
+});
+
+test("Jupiter quotes exact atomic input and reports unavailable routes", async () => {
+  const original = globalThis.fetch;
+  const mint = "So11111111111111111111111111111111111111112";
+  const lot = scanLots([{ id: "1", mint, symbol: "SOL", name: "Solana", acquiredAt: "2025-01-01T00:00:00Z", quantity: 1.5, decimals: 9, costPerToken: 20, spotPrice: 10, poolLiquidityUsd: 10000 }], { shortTerm: 0.24, longTerm: 0.15 }, "2025-02-01T00:00:00Z")[0];
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    assert.equal(url.searchParams.get("amount"), "1500000000");
+    return Response.json({ inputMint: mint, outputMint: url.searchParams.get("outputMint"), inAmount: "1500000000", outAmount: "1250000000", priceImpactPct: "0.001", routePlan: [{}] });
+  };
+  try {
+    const quoted = await quoteReplacements(lot);
+    assert.equal(quoted.replacements[0].outputAmount, "1.25");
+    assert.equal(quoted.replacements[0].priceImpactPct, 0.1);
+    globalThis.fetch = async () => new Response("unavailable", { status: 503 });
+    const fallback = await quoteReplacements(lot);
+    assert.equal(fallback.replacements[0].outputAmount, null);
+    assert.equal(fallback.warnings.length, 1);
+  } finally { globalThis.fetch = original; }
+});
