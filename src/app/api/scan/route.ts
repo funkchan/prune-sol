@@ -43,7 +43,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ mode: "demo", asOf, lots: scanLots(demoLots, rates, asOf), warnings: ["No unrealized losses were found in the observed preview. Showing illustrative DEMO WALLET data, not this wallet's holdings.", ...result.warnings] }, { headers: { "Cache-Control": "no-store" } });
     }
     return NextResponse.json({ mode: "live", asOf, ...result }, { headers: { "Cache-Control": "no-store" } });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("RPC busy, retry in a minute")) {
+      return NextResponse.json({ error: "RPC busy, retry in a minute" }, { status: 503, headers: { "Retry-After": "60" } });
+    }
     console.error("Wallet scan failed; check the RPC provider and server configuration.");
     return NextResponse.json({ error: "Wallet scan failed. Check your RPC connection and try again." }, { status: 502 });
   }

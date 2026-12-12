@@ -19,7 +19,29 @@ export interface WalletHistory {
 
 export async function fetchWalletHistory(wallet: string, apiKey: string): Promise<WalletHistory> {
   const owner = new PublicKey(wallet);
-  const connection = new Connection(`https://solana-mainnet.g.alchemy.com/v2/${encodeURIComponent(apiKey)}`, { commitment: "confirmed" });
+  let requestQueue = Promise.resolve();
+  let nextRequestAt = 0;
+  const pacedFetch: typeof fetch = async (input, init) => {
+    let unlock = () => {};
+    const previous = requestQueue;
+    requestQueue = new Promise<void>((resolve) => { unlock = resolve; });
+    await previous;
+    try {
+      const delay = Math.max(0, nextRequestAt - Date.now());
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      nextRequestAt = Date.now() + 250;
+      const response = await fetch(input, init);
+      if (response.status === 429) throw new Error("RPC busy, retry in a minute");
+      return response;
+    } finally {
+      unlock();
+    }
+  };
+  const connection = new Connection(`https://solana-mainnet.g.alchemy.com/v2/${encodeURIComponent(apiKey)}`, {
+    commitment: "confirmed",
+    fetch: pacedFetch,
+    disableRetryOnRateLimit: true,
+  });
   const [accounts, ownerSignatures, solBalance] = await Promise.all([
     connection.getParsedTokenAccountsByOwner(owner, { programId: TOKEN_PROGRAM }),
     connection.getSignaturesForAddress(owner, { limit: MAX_SIGNATURES }),
@@ -37,7 +59,6 @@ export async function fetchWalletHistory(wallet: string, apiKey: string): Promis
   const signaturesById = new Map(ownerSignatures.map((signature) => [signature.signature, signature]));
   let truncatedHistory = ownerSignatures.length === MAX_SIGNATURES || accounts.value.length > MAX_TOKEN_ACCOUNTS;
   for (const account of accounts.value.slice(0, MAX_TOKEN_ACCOUNTS)) {
-    await new Promise((resolve) => setTimeout(resolve, 500));
     const accountSignatures = await connection.getSignaturesForAddress(account.pubkey, { limit: ACCOUNT_SIGNATURES });
     if (accountSignatures.length === ACCOUNT_SIGNATURES) truncatedHistory = true;
     for (const signature of accountSignatures) signaturesById.set(signature.signature, signature);
@@ -51,7 +72,6 @@ export async function fetchWalletHistory(wallet: string, apiKey: string): Promis
   const changes: TokenChange[] = [];
   let missingTransactions = 0;
   for (let offset = 0; offset < successful.length; offset += BATCH_SIZE) {
-    if (offset > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
     const batch = successful.slice(offset, offset + BATCH_SIZE);
     const transactions = await connection.getParsedTransactions(batch.map((signature) => signature.signature), { maxSupportedTransactionVersion: 0 });
     for (let i = 0; i < transactions.length; i++) {

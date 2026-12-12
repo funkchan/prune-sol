@@ -60,3 +60,18 @@ test("wallet history includes and deduplicates token-account signatures", async 
     assert.equal(history.balances["native:SOL"].quantity, 1);
   } finally { mock.restoreAll(); }
 });
+
+test("Alchemy rate limits return a retry-friendly error and RPC calls are paced", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestTimes: number[] = [];
+  globalThis.fetch = async () => {
+    requestTimes.push(Date.now());
+    return new Response("rate limited", { status: 429 });
+  };
+  try {
+    await assert.rejects(fetchWalletHistory("11111111111111111111111111111111", "test-key"), /RPC busy, retry in a minute/);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.ok(requestTimes.length >= 2);
+    assert.ok(requestTimes[1] - requestTimes[0] >= 200);
+  } finally { globalThis.fetch = originalFetch; }
+});

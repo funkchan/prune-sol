@@ -30,6 +30,34 @@ test("CoinGecko switches to Demo headers and requests a matching daily candle", 
   } finally { globalThis.fetch = original; }
 });
 
+test("historical pricing falls through the five deepest pools to a usable candle", async () => {
+  const original = globalThis.fetch;
+  const candleRequests: string[] = [];
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("/pools?")) {
+      return Response.json({
+        data: Array.from({ length: 6 }, (_, index) => ({
+          attributes: { address: `pool-${index + 1}`, reserve_in_usd: String(6000 - index * 1000) },
+          relationships: { base_token: { data: { id: "solana_mint" } }, quote_token: { data: { id: "solana_usdc" } } },
+        })),
+        included: [{ id: "solana_mint", type: "token", attributes: { name: "Token", symbol: "TOK" } }],
+      });
+    }
+    candleRequests.push(url);
+    const poolNumber = Number(url.match(/pools\/pool-(\d+)/)?.[1]);
+    return Response.json({ data: { attributes: { ohlcv_list: poolNumber === 5 ? [[1735689600, 3.75, 4, 3, 3.9, 100]] : [] } } });
+  };
+  try {
+    const client = new CoinGeckoClient("test-key");
+    const pools = await client.poolDepths("mint");
+    assert.equal(pools.length, 5);
+    assert.equal(await client.priceAtTimestamp(pools.map((pool) => pool.address), "mint", 1735690200), 3.75);
+    assert.equal(candleRequests.length, 5);
+    assert.match(candleRequests[4], /pools\/pool-5\/ohlcv/);
+  } finally { globalThis.fetch = original; }
+});
+
 test("Jupiter quotes exact atomic input and reports unavailable routes", async () => {
   const original = globalThis.fetch;
   const mint = "So11111111111111111111111111111111111111112";

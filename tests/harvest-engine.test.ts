@@ -31,21 +31,30 @@ test("holding period boundary uses 365 days and selects the corresponding rate",
 test("gate fails at equality and fails closed when liquidity is unavailable", () => {
   // $100 proceeds and $100 loss, 20% tax credit; $400 liquidity produces $20 slippage.
   const lots = scanLots([base, { ...base, id: "equal", poolLiquidityUsd: 800 }, { ...base, id: "thin", poolLiquidityUsd: 10 }, { ...base, id: "unknown", poolLiquidityUsd: null }, { ...base, id: "gain", costPerToken: 5 }], { shortTerm: 0.2, longTerm: 0.15 }, asOf);
-  assert.deepEqual(lots.map((lot) => lot.status), ["HARVEST", "SKIP", "SKIP", "NEEDS_DATA"]);
+  assert.deepEqual(lots.map((lot) => lot.status), ["HARVEST", "HOLD", "HOLD", "ILLIQUID"]);
   assert.equal(lots[1].slippageCost, 20);
   assert.equal(lots[1].netBenefit, 0);
   assert.equal(lots[3].netBenefit, null);
 });
 
+test("holds dust lots below one dollar of net benefit", () => {
+  const [lot] = scanLots([{ ...base, costPerToken: 10.2, poolLiquidityUsd: 10_000_000 }], rates, asOf);
+  assert.ok(lot.netBenefit !== null && lot.netBenefit > 0 && lot.netBenefit < 1);
+  assert.equal(lot.status, "HOLD");
+  assert.equal(lot.gateReason, "HOLD: Below $1 minimum");
+});
+
 test("CSV filters harvests, keeps two USD decimals and protects spreadsheet cells", () => {
-  const lots = scanLots([{ ...base, symbol: '=HYPERLINK("x")' }, { ...base, id: "blocked", poolLiquidityUsd: 10 }], rates, asOf);
+  const lots = scanLots([{ ...base, mint: '=HYPERLINK("x")' }, { ...base, id: "blocked", poolLiquidityUsd: 10 }], rates, asOf);
   lots[0].replacements = [{ symbol: "OTHER", mint: "other", name: "Other", reason: "sector", outputAmount: "1", priceImpactPct: 0.2 }];
   const csv = generateCsv(lots, "harvest");
   assert.match(csv, /"'=HYPERLINK\(""x""\)"/);
-  assert.match(csv, /"Not sold"/);
+  assert.match(csv, /"Open \(unsold\)"/);
+  assert.match(csv, /"Analytical estimate, not tax advice"/);
+  assert.match(csv, /"Description of property"/);
   assert.match(csv, /"100\.00","200\.00","-100\.00","Short-Term","24\.00"/);
   assert.match(csv, /"OTHER","HARVEST"/);
-  assert.equal(csv.trim().split("\r\n").length, 2);
-  assert.equal(generateCsv(lots, "all").trim().split("\r\n").length, 3);
+  assert.equal(csv.trim().split("\r\n").length, 4);
+  assert.equal(generateCsv(lots, "all").trim().split("\r\n").length, 5);
   assert.ok(csv.endsWith("\r\n"));
 });

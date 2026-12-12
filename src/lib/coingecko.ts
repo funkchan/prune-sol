@@ -34,6 +34,10 @@ export class CoinGeckoClient {
   }
 
   async poolDepth(mint: string): Promise<PoolDepth | null> {
+    return (await this.poolDepths(mint))[0] ?? null;
+  }
+
+  async poolDepths(mint: string): Promise<PoolDepth[]> {
     const data = await this.get<{
       data: { attributes: { address: string; reserve_in_usd: string | null }; relationships: { base_token: { data: { id: string } }; quote_token: { data: { id: string } } } }[];
       included?: { id: string; type: string; attributes: { name: string; symbol: string } }[];
@@ -44,16 +48,22 @@ export class CoinGeckoClient {
       symbol: token?.attributes.symbol ?? mint.slice(0, 6), name: token?.attributes.name ?? mint,
     })).filter((pool) => Number.isFinite(pool.liquidityUsd) && pool.liquidityUsd > 0)
       .sort((a, b) => b.liquidityUsd - a.liquidityUsd);
-    return pools[0] ?? null;
+    return pools.slice(0, 5);
   }
 
-  async priceAtTimestamp(pool: string, mint: string, timestamp: number): Promise<number> {
+  async priceAtTimestamp(pool: string | string[], mint: string, timestamp: number): Promise<number> {
     const day = Math.floor(timestamp / 86400) * 86400;
-    const data = await this.get<{ data: { attributes: { ohlcv_list: [number, number, number, number, number, number][] } } }>(
-      `/onchain/networks/solana/pools/${encodeURIComponent(pool)}/ohlcv/day?aggregate=1&before_timestamp=${day}&limit=1&currency=usd&token=${encodeURIComponent(mint)}`,
-    );
-    const candle = data.data.attributes.ohlcv_list[0];
-    if (!candle || candle[0] !== day || !Number.isFinite(candle[1]) || candle[1] <= 0) throw new Error("Historical daily candle unavailable");
-    return candle[1];
+    for (const address of (Array.isArray(pool) ? pool : [pool]).slice(0, 5)) {
+      try {
+        const data = await this.get<{ data: { attributes: { ohlcv_list: [number, number, number, number, number, number][] } } }>(
+          `/onchain/networks/solana/pools/${encodeURIComponent(address)}/ohlcv/day?aggregate=1&before_timestamp=${day}&limit=1&currency=usd&token=${encodeURIComponent(mint)}`,
+        );
+        const candle = data.data.attributes.ohlcv_list[0];
+        if (candle && candle[0] === day && Number.isFinite(candle[1]) && candle[1] > 0) return candle[1];
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("HTTP 404")) throw error;
+      }
+    }
+    throw new Error("Historical daily candle unavailable across the top pools");
   }
 }

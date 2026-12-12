@@ -1,5 +1,5 @@
 export type LotMethod = "FIFO" | "HIFO";
-export type LotStatus = "HARVEST" | "SKIP" | "NEEDS_DATA";
+export type LotStatus = "HARVEST" | "HOLD" | "ILLIQUID";
 export type HoldingPeriod = "Short-Term" | "Long-Term";
 export interface TaxRates { shortTerm: number; longTerm: number }
 export const DEFAULT_TAX_RATES: TaxRates = { shortTerm: 0.24, longTerm: 0.15 };
@@ -82,8 +82,11 @@ export function scanLots(lots: TaxLot[], rates: TaxRates, asOf: string): Harvest
     const priceImpact = reserve > 0 ? proceeds / (reserve + proceeds) : null;
     const slippageCost = priceImpact === null ? null : proceeds * priceImpact;
     const netBenefit = slippageCost === null ? null : taxCredit - slippageCost;
-    const status: LotStatus = netBenefit === null ? "NEEDS_DATA" : netBenefit <= 0 ? "SKIP" : "HARVEST";
-    const gateReason = status === "NEEDS_DATA" ? "Liquidity unavailable" : status === "SKIP" ? "SKIP — Slippage > Tax Credit" : "Estimated tax credit exceeds slippage";
+    const slippageExceedsCredit = slippageCost !== null && slippageCost >= taxCredit;
+    const status: LotStatus = netBenefit === null ? "ILLIQUID" : slippageExceedsCredit || netBenefit < 1 ? "HOLD" : "HARVEST";
+    const gateReason = status === "ILLIQUID" ? "Liquidity unavailable"
+      : status === "HOLD" ? slippageExceedsCredit ? "HOLD: Slippage ≥ tax credit" : "HOLD: Below $1 minimum"
+        : "Estimated tax credit exceeds slippage";
     return { ...lot, holdingPeriod: period, proceeds, costBasis, loss, taxCredit, priceImpact, slippageCost, netBenefit, gateReason, status, replacements: [] };
   }).filter((lot) => lot.loss > 0);
 }
@@ -94,15 +97,19 @@ function csvCell(value: string | number, numeric = false): string {
   return `"${text.replace(/"/g, '""')}"`;
 }
 
-export function generateCsv(lots: HarvestLot[], filter: "all" | "harvest" = "all"): string {
+export function generateCsv(lots: HarvestLot[], filter: "all" | "harvest" = "all", mode: "demo" | "live" = "live", asOf = new Date().toISOString()): string {
   const header = ["Description of property", "Mint", "Date acquired", "Date sold", "Quantity", "Estimated proceeds (USD)", "Cost basis (USD)", "Estimated gain or loss (USD)", "Holding Period", "Est. Tax Credit (USD)", "Est. DEX Slippage (USD)", "Net Benefit (USD)", "Gate Reason", "Suggested Replacement", "Status"];
   const rows = lots.filter((lot) => filter === "all" || lot.status === "HARVEST").map((lot) => [
-    csvCell(lot.symbol), csvCell(lot.mint), csvCell(lot.acquiredAt.slice(0, 10)), csvCell("Not sold"),
+    csvCell(`${lot.quantity} ${lot.symbol} (${lot.mint.slice(0, 8)})`), csvCell(lot.mint), csvCell(lot.acquiredAt.slice(0, 10)), csvCell("Open (unsold)"),
     csvCell(lot.quantity, true), csvCell(lot.proceeds.toFixed(2), true), csvCell(lot.costBasis.toFixed(2), true),
     csvCell((lot.proceeds - lot.costBasis).toFixed(2), true), csvCell(lot.holdingPeriod),
     csvCell(lot.taxCredit.toFixed(2), true), csvCell(lot.slippageCost?.toFixed(2) ?? "", true),
     csvCell(lot.netBenefit?.toFixed(2) ?? "", true), csvCell(lot.gateReason),
     csvCell(lot.replacements.map((replacement) => replacement.symbol).join("; ")), csvCell(lot.status),
   ].join(","));
-  return [header.map((cell) => csvCell(cell)).join(","), ...rows].join("\r\n") + "\r\n";
+  const metadata = [
+    ["Prune tax-loss estimate", `${mode.toUpperCase()} scan`, asOf.slice(0, 10)],
+    ["Analytical estimate, not tax advice"],
+  ].map((row) => row.map((cell) => csvCell(cell)).join(","));
+  return [...metadata, header.map((cell) => csvCell(cell)).join(","), ...rows].join("\r\n") + "\r\n";
 }
