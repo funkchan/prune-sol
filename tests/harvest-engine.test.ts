@@ -20,12 +20,22 @@ test("FIFO and HIFO choose different lots and reject incomplete history", () => 
   assert.throws(() => remainingLots(acquisitions, [{ ...disposals[0], quantity: 5 }], "FIFO"), /Insufficient acquisition history/);
 });
 
-test("holding period boundary uses 365 days and selects the corresponding rate", () => {
+test("holding period changes after the UTC calendar anniversary and selects the corresponding rate", () => {
   assert.equal(holdingPeriod("2025-01-01T00:00:00.000Z", asOf), "Short-Term");
   assert.equal(holdingPeriod("2024-12-31T23:59:59.999Z", asOf), "Long-Term");
+  assert.equal(holdingPeriod("2025-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z"), "Short-Term");
+  assert.equal(holdingPeriod("2025-01-01T00:00:00.000Z", "2026-01-01T00:00:00.001Z"), "Long-Term");
+  assert.equal(holdingPeriod("2024-02-29T12:00:00.000Z", "2025-03-01T12:00:00.000Z"), "Short-Term");
+  assert.equal(holdingPeriod("2024-02-29T12:00:00.000Z", "2025-03-01T12:00:00.001Z"), "Long-Term");
   const lots = scanLots([base, { ...base, id: "old", acquiredAt: "2024-12-31T23:59:59.999Z" }], rates, asOf);
   assert.deepEqual(lots.map((lot) => lot.taxCredit), [24, 15]);
   assert.throws(() => holdingPeriod("2026-01-02T00:00:00Z", asOf));
+});
+
+test("large acquisition totals absorb only relative floating-point dust", () => {
+  const acquisitions = [{ id: "large", mint: "mint", acquiredAt: "2025-01-01", quantity: 10_000_000, costPerToken: 1 }];
+  assert.doesNotThrow(() => remainingLots(acquisitions, [{ mint: "mint", quantity: 10_000_000.0000001, disposedAt: "2025-02-01" }], "FIFO"));
+  assert.deepEqual(remainingLots(acquisitions, [{ mint: "mint", quantity: 9_999_999.9999999, disposedAt: "2025-02-01" }], "FIFO"), []);
 });
 
 test("gate fails at equality and fails closed when liquidity is unavailable", () => {
@@ -51,10 +61,12 @@ test("CSV filters harvests, keeps two USD decimals and protects spreadsheet cell
   assert.match(csv, /"'=HYPERLINK\(""x""\)"/);
   assert.match(csv, /"Open \(unsold\)"/);
   assert.match(csv, /"Analytical estimate, not tax advice"/);
+  assert.match(csv, /"Wash-sale caveat"/);
   assert.match(csv, /"Description of property"/);
   assert.match(csv, /"100\.00","200\.00","-100\.00","Short-Term","24\.00"/);
-  assert.match(csv, /"OTHER","HARVEST"/);
-  assert.equal(csv.trim().split("\r\n").length, 4);
-  assert.equal(generateCsv(lots, "all").trim().split("\r\n").length, 5);
+  assert.match(csv, /"OTHER","HARVEST","live"/);
+  assert.equal(csv.trim().split("\r\n").length, 5);
+  assert.equal(generateCsv(lots, "all", "demo", asOf, ["review\r\nme"]).trim().split("\r\n").length, 7);
+  assert.doesNotMatch(generateCsv(lots, "all", "demo", asOf, ["review\r\nme"]), /review\r\nme/);
   assert.ok(csv.endsWith("\r\n"));
 });

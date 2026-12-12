@@ -137,6 +137,7 @@ td small { margin-top: 5px; color: #59685d; font-size: 11px; }
 .lot-row-illiquid > td { background-image: repeating-linear-gradient(135deg, transparent 0, transparent 12px, #8a3b2a08 12px, #8a3b2a08 14px); }
 .asset { display: flex; align-items: center; gap: 10px; }
 .token { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; color: #365b3c; background: #e6eee0; font-family: var(--font-fraunces), Georgia, serif; font-size: 16px; font-weight: 600; }
+.token-default { color: #35493b; background: #e9e9e1; }
 .token-bonk { background: #f5ead5; color: #6d4810; }.token-jup { background: #e6eee0; color: #365b3c; }.token-wif { background: #f2e5df; color: #783622; }
 td strong.loss, .specimen-table .loss { color: #8a3b2a; }
 .meter-cell { min-width: 250px; }

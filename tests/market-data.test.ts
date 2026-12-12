@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { CoinGeckoClient } from "../src/lib/coingecko.ts";
+import { CoinGeckoClient, sanitizeTokenMetadata } from "../src/lib/coingecko.ts";
 import { quoteReplacements } from "../src/lib/jupiter.ts";
 import { scanLots } from "../src/lib/harvest-engine.ts";
 
@@ -25,8 +25,53 @@ test("CoinGecko switches to Demo headers and requests a matching daily candle", 
     assert.equal(calls[1].headers.get("x-cg-demo-api-key"), "test-key");
     assert.equal(calls.length, 4);
     assert.ok(calls.every((call) => call.revalidate === 900));
-    assert.match(calls[3].url, /before_timestamp=1735689600/);
+    assert.match(calls[3].url, /before_timestamp=1735776000/);
     assert.match(calls[3].url, /token=mint/);
+  } finally { globalThis.fetch = original; }
+});
+
+test("CoinGecko auto mode remembers a Demo key and honors Retry-After on 429", async () => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.startsWith("https://pro-api.")) return new Response("denied", { status: 401 });
+    if (calls.filter((call) => call.startsWith("https://api.coingecko.com")).length === 1) {
+      return new Response("busy", { status: 429, headers: { "Retry-After": "0" } });
+    }
+    return Response.json({ data: { attributes: { token_prices: { mint: "2.5" } } } });
+  };
+  try {
+    const first = new CoinGeckoClient("memo-test-key", "auto");
+    assert.deepEqual(await first.spotPrice("mint"), { price: 2.5, change24h: null });
+    const second = new CoinGeckoClient("memo-test-key", "auto");
+    assert.deepEqual(await second.spotPrice("mint"), { price: 2.5, change24h: null });
+    assert.equal(calls.filter((call) => call.startsWith("https://pro-api.")).length, 1);
+    assert.equal(calls.filter((call) => call.startsWith("https://api.coingecko.com")).length, 3);
+  } finally { globalThis.fetch = original; }
+});
+
+test("CoinGecko plan can force Demo mode and token metadata is sanitized", async () => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes("/pools?")) {
+      return Response.json({
+        data: [{ attributes: { address: "pool", reserve_in_usd: "5000" }, relationships: { base_token: { data: { id: "solana_mint" } }, quote_token: { data: { id: "solana_other" } } } }],
+        included: [{ id: "solana_mint", type: "token", attributes: { name: `  <Token>${String.fromCharCode(0)} Name  `, symbol: "t!ok" } }],
+      });
+    }
+    return Response.json({ data: { attributes: { token_prices: { mint: "2.5" } } } });
+  };
+  try {
+    const client = new CoinGeckoClient("forced-demo-key", "demo");
+    assert.equal((await client.poolDepth("mint"))?.name, "Token Name");
+    assert.equal((await client.poolDepth("mint"))?.symbol, "TOK");
+    assert.ok(calls.every((url) => url.startsWith("https://api.coingecko.com")));
+    assert.equal(sanitizeTokenMetadata(`bad${String.fromCharCode(10)}name`, 7), "badname");
   } finally { globalThis.fetch = original; }
 });
 

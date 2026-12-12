@@ -61,6 +61,30 @@ test("wallet history includes and deduplicates token-account signatures", async 
   } finally { mock.restoreAll(); }
 });
 
+test("token account history is prioritized by estimated USD balance", async () => {
+  const owner = new PublicKey("11111111111111111111111111111111");
+  const lowerValue = new PublicKey("So11111111111111111111111111111111111111112");
+  const higherValue = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+  const requested: string[] = [];
+  mock.method(Connection.prototype, "getParsedTokenAccountsByOwner", async () => ({
+    context: { slot: 1 },
+    value: [
+      { pubkey: lowerValue, account: { executable: false, owner, lamports: 1, rentEpoch: 0, data: { program: "spl-token", space: 165, parsed: { info: { mint: "low", tokenAmount: { uiAmountString: "1000", decimals: 6 } } } } } },
+      { pubkey: higherValue, account: { executable: false, owner, lamports: 1, rentEpoch: 0, data: { program: "spl-token", space: 165, parsed: { info: { mint: "high", tokenAmount: { uiAmountString: "10", decimals: 6 } } } } } },
+    ],
+  }));
+  mock.method(Connection.prototype, "getBalance", async () => 0);
+  mock.method(Connection.prototype, "getSignaturesForAddress", async (address: PublicKey) => {
+    if (!address.equals(owner)) requested.push(address.toBase58());
+    return [];
+  });
+  mock.method(Connection.prototype, "getParsedTransactions", async () => []);
+  try {
+    await fetchWalletHistory(owner.toBase58(), "test-key", undefined, async () => ({ low: 0.001, high: 10 }));
+    assert.deepEqual(requested, [higherValue.toBase58(), lowerValue.toBase58()]);
+  } finally { mock.restoreAll(); }
+});
+
 test("Alchemy rate limits return a retry-friendly error and RPC calls are paced", async () => {
   const originalFetch = globalThis.fetch;
   const requestTimes: number[] = [];
@@ -73,5 +97,17 @@ test("Alchemy rate limits return a retry-friendly error and RPC calls are paced"
     await new Promise((resolve) => setTimeout(resolve, 600));
     assert.ok(requestTimes.length >= 2);
     assert.ok(requestTimes[1] - requestTimes[0] >= 200);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Alchemy errors redact endpoint URLs and API keys", async () => {
+  const originalFetch = globalThis.fetch;
+  const apiKey = "sensitive-test-api-key";
+  globalThis.fetch = async (input) => { throw new Error(`Request failed for ${String(input)}`); };
+  try {
+    await assert.rejects(fetchWalletHistory("11111111111111111111111111111111", apiKey), (error: Error) => {
+      assert.doesNotMatch(error.message, /sensitive-test-api-key|g\.alchemy\.com/);
+      return true;
+    });
   } finally { globalThis.fetch = originalFetch; }
 });

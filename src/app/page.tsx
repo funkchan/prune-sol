@@ -21,6 +21,33 @@ const slippageMoney = (value: number | null) => value === null ? "Unavailable" :
 const quantity = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 4 });
 const date = (value: string) => new Date(value).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const apiLink = <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data powered by CoinGecko API</a>;
+const tokenStyleSymbols = new Set(["sol", "bonk", "jup", "wif"]);
+const tokenClass = (symbol: string) => `token-${tokenStyleSymbols.has(symbol.toLowerCase()) ? symbol.toLowerCase() : "default"}`;
+
+async function readApiPayload(response: Response): Promise<unknown> {
+  if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+    throw new Error(response.ok ? "Unexpected response from the server." : `Request failed (${response.status}). Please retry.`);
+  }
+  try {
+    return await response.json() as unknown;
+  } catch {
+    throw new Error(`Request failed (${response.status}). Please retry.`);
+  }
+}
+
+function isScanResult(value: unknown): value is ScanResult {
+  if (typeof value !== "object" || value === null) return false;
+  const result = value as Record<string, unknown>;
+  return (result.mode === "demo" || result.mode === "live") && typeof result.asOf === "string" &&
+    Array.isArray(result.lots) && Array.isArray(result.warnings);
+}
+
+function apiError(payload: unknown, fallback: string): string {
+  if (typeof payload === "object" && payload !== null && "error" in payload && typeof payload.error === "string") {
+    return payload.error;
+  }
+  return fallback;
+}
 
 export default function Home() {
   const [wallet, setWallet] = useState("");
@@ -62,8 +89,10 @@ export default function Home() {
         body: JSON.stringify({ wallet: useDemo ? "demo" : wallet, rates: { shortTerm: Number(taxRate), longTerm: Number(longTermRate) }, method }),
         signal: controller.signal,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Unable to scan wallet.");
+      const payload = await readApiPayload(response);
+      if (!response.ok) throw new Error(apiError(payload, "Unable to scan wallet."));
+      if (!isScanResult(payload)) throw new Error("The scan returned an unexpected response.");
+      const data = payload;
       setResult(data);
       setScannedRates({ shortTerm: Number(taxRate), longTerm: Number(longTermRate) });
       setScannedMethod(method);
@@ -96,11 +125,10 @@ export default function Home() {
       const response = await fetch(`/api/export/csv?filter=${exportFilter}&mode=${result.mode}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lots: result.lots, rates: scannedRates, asOf: result.asOf }),
+        body: JSON.stringify({ lots: result.lots, rates: scannedRates, asOf: result.asOf, warnings: result.warnings }),
       });
       if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "Unable to export CSV.");
+        throw new Error(apiError(await readApiPayload(response), "Unable to export CSV."));
       }
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -237,7 +265,7 @@ function GateBadge({ lot }: { lot: HarvestLot }) {
 function LotRows({ lot, expanded, onToggle }: { lot: HarvestLot; expanded: boolean; onToggle: () => void }) {
   return <>
     <tr className={`lot-row lot-row-${lot.status.toLowerCase()}`}>
-      <td><div className="asset"><span className={`token token-${lot.symbol.toLowerCase()}`}>{lot.symbol.slice(0, 1)}</span><div><strong>{lot.symbol}</strong><small>{lot.name}</small></div></div></td>
+      <td><div className="asset"><span className={`token ${tokenClass(lot.symbol)}`}>{lot.symbol.slice(0, 1)}</span><div><strong>{lot.symbol}</strong><small>{lot.name}</small></div></div></td>
       <td>{date(lot.acquiredAt)}<small>{lot.holdingPeriod}</small></td>
       <td className="numeric"><strong>{money(lot.proceeds)}</strong><small>{quantity(lot.quantity)} {lot.symbol}{lot.change24h != null ? ` · ${lot.change24h.toFixed(2)}% 24h` : ""}</small></td>
       <td className="numeric"><strong className="loss">−{money(lot.loss)}</strong><small>from {money(lot.costBasis)} basis</small></td>
@@ -253,7 +281,7 @@ function LotRows({ lot, expanded, onToggle }: { lot: HarvestLot; expanded: boole
 function MobileLots({ lots, expanded, onToggle }: { lots: HarvestLot[]; expanded: string | null; onToggle: (id: string) => void }) {
   return <div className="mobile-lots">
     {lots.map((lot) => <article className={`mobile-lot lot-row-${lot.status.toLowerCase()}`} key={lot.id}>
-      <div className="mobile-lot-heading"><div className="asset"><span className={`token token-${lot.symbol.toLowerCase()}`}>{lot.symbol.slice(0, 1)}</span><div><strong>{lot.symbol}</strong><small>{lot.name}</small></div></div><GateBadge lot={lot} /></div>
+      <div className="mobile-lot-heading"><div className="asset"><span className={`token ${tokenClass(lot.symbol)}`}>{lot.symbol.slice(0, 1)}</span><div><strong>{lot.symbol}</strong><small>{lot.name}</small></div></div><GateBadge lot={lot} /></div>
       <BenefitMeter lot={lot} />
       <button className="mobile-details-toggle" type="button" aria-expanded={expanded === lot.id} aria-controls={`mobile-details-${lot.id}`} onClick={() => onToggle(lot.id)}>{expanded === lot.id ? "Hide lot details" : "Lot details"}<ChevronDown size={15} className={expanded === lot.id ? "rotated" : ""} /></button>
       <div className="mobile-details" id={`mobile-details-${lot.id}`} hidden={expanded !== lot.id}><LotDetails lot={lot} /></div>

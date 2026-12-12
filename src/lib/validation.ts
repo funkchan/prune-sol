@@ -39,4 +39,5 @@ export const exportRequestSchema = z.object({
   lots: z.array(taxLotSchema).max(500),
   rates,
   asOf: z.string().datetime(),
+  warnings: z.array(z.string().max(400)).max(3).optional(),
 }).refine((value) => value.lots.every((lot) => Date.parse(lot.acquiredAt) <= Date.parse(value.asOf)), "Acquisition date must precede scan time");
