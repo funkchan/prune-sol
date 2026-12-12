@@ -1,19 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, CircleAlert, Download, Leaf, LoaderCircle, LockKeyhole, ScanLine, Scissors, ShieldCheck, Wallet } from "lucide-react";
 import { demoLots } from "@/lib/demo";
 import { DEFAULT_TAX_RATES, scanLots, type HarvestLot, type LotMethod, type TaxRates } from "@/lib/harvest-engine";
 
 type ScanResult = { mode: "demo" | "live"; asOf: string; lots: HarvestLot[]; warnings: string[]; excludedCount?: number };
-
-const initialAsOf = "2026-01-01T00:00:00.000Z";
-const initialResult: ScanResult = {
-  mode: "demo",
-  asOf: initialAsOf,
-  lots: scanLots(demoLots, DEFAULT_TAX_RATES, initialAsOf),
-  warnings: ["Illustrative data only. No wallet or live market data is used in demo mode."],
-};
 
 const money = (value: number) => value.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const netMoney = (value: number) => `${value < 0 ? "−" : "+"}${money(Math.abs(value))}`;
@@ -50,6 +42,21 @@ function apiError(payload: unknown, fallback: string): string {
 }
 
 export default function Home() {
+  const [initialResult, setInitialResult] = useState<ScanResult | null>(null);
+  useEffect(() => {
+    const asOf = new Date().toISOString();
+    setInitialResult({
+      mode: "demo",
+      asOf,
+      lots: scanLots(demoLots, DEFAULT_TAX_RATES, asOf),
+      warnings: ["Illustrative data only. No wallet or live market data is used in demo mode."],
+    });
+  }, []);
+
+  return initialResult ? <Ledger initialResult={initialResult} /> : <main aria-busy="true"><div className="container">Loading demo ledger...</div></main>;
+}
+
+function Ledger({ initialResult }: { initialResult: ScanResult }) {
   const [wallet, setWallet] = useState("");
   const [taxRate, setTaxRate] = useState("0.24");
   const [longTermRate, setLongTermRate] = useState("0.15");

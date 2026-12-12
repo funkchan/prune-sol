@@ -1,10 +1,9 @@
 import "server-only";
-import { Connection, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { Connection, LAMPORTS_PER_SOL, PublicKey, SolanaJSONRPCError, SolanaJSONRPCErrorCode } from "@solana/web3.js";
 
 const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 const MAX_SIGNATURES = 100;
-const BATCH_SIZE = 5;
 const MAX_TOKEN_ACCOUNTS = 10;
 const MAX_RANKED_MINTS = 200;
 const ACCOUNT_SIGNATURES = 20;
@@ -166,33 +165,38 @@ async function fetchWalletHistoryImpl(
   const successful = signatures.filter((signature) => !signature.err);
   const changes: TokenChange[] = [];
   let missingTransactions = 0;
-  for (let offset = 0; offset < successful.length; offset += BATCH_SIZE) {
-    const batch = successful.slice(offset, offset + BATCH_SIZE);
-    const transactions = await connection.getParsedTransactions(batch.map((signature) => signature.signature), { maxSupportedTransactionVersion: 0 });
-    for (let i = 0; i < transactions.length; i++) {
-      const tx = transactions[i];
-      if (!tx?.meta || !tx.blockTime) { missingTransactions++; continue; }
-      if (tx.meta.err) continue;
-      const amounts: Record<string, number> = {};
-      for (const [sign, tokenBalances] of [[-1, tx.meta.preTokenBalances], [1, tx.meta.postTokenBalances]] as const) {
-        for (const balance of tokenBalances ?? []) {
-          if (balance.owner !== wallet) continue;
-          const amount = Number(balance.uiTokenAmount.uiAmountString);
-          if (Number.isFinite(amount)) amounts[balance.mint] = (amounts[balance.mint] ?? 0) + sign * amount;
-        }
+  for (const signature of successful) {
+    let tx: Awaited<ReturnType<Connection["getParsedTransaction"]>>;
+    try {
+      tx = await connection.getParsedTransaction(signature.signature, { maxSupportedTransactionVersion: 0 });
+    } catch (error) {
+      if (error instanceof SolanaJSONRPCError && error.code === SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION) {
+        missingTransactions++;
+        continue;
       }
-      const ownerIndex = tx.transaction.message.accountKeys.findIndex((key) => key.pubkey.equals(owner));
-      if (ownerIndex >= 0) {
-        const pre = tx.meta.preBalances[ownerIndex];
-        const post = tx.meta.postBalances[ownerIndex];
-        if (pre !== undefined && post !== undefined) {
-          const fee = ownerIndex === 0 ? tx.meta.fee : 0;
-          amounts[NATIVE_SOL] = (post - pre + fee) / LAMPORTS_PER_SOL;
-        }
+      throw error;
+    }
+    if (!tx?.meta || !tx.blockTime) { missingTransactions++; continue; }
+    if (tx.meta.err) continue;
+    const amounts: Record<string, number> = {};
+    for (const [sign, tokenBalances] of [[-1, tx.meta.preTokenBalances], [1, tx.meta.postTokenBalances]] as const) {
+      for (const balance of tokenBalances ?? []) {
+        if (balance.owner !== wallet) continue;
+        const amount = Number(balance.uiTokenAmount.uiAmountString);
+        if (Number.isFinite(amount)) amounts[balance.mint] = (amounts[balance.mint] ?? 0) + sign * amount;
       }
-      for (const [mint, quantity] of Object.entries(amounts)) {
-        if (Math.abs(quantity) > 1e-10) changes.push({ signature: batch[i].signature, timestamp: tx.blockTime, mint, quantity });
+    }
+    const ownerIndex = tx.transaction.message.accountKeys.findIndex((key) => key.pubkey.equals(owner));
+    if (ownerIndex >= 0) {
+      const pre = tx.meta.preBalances[ownerIndex];
+      const post = tx.meta.postBalances[ownerIndex];
+      if (pre !== undefined && post !== undefined) {
+        const fee = ownerIndex === 0 ? tx.meta.fee : 0;
+        amounts[NATIVE_SOL] = (post - pre + fee) / LAMPORTS_PER_SOL;
       }
+    }
+    for (const [mint, quantity] of Object.entries(amounts)) {
+      if (Math.abs(quantity) > 1e-10) changes.push({ signature: signature.signature, timestamp: tx.blockTime, mint, quantity });
     }
   }
   return { balances, balanceUsd, changes, signaturesChecked: signatures.length, missingTransactions, truncatedHistory };

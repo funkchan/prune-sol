@@ -254,6 +254,7 @@ footer > div { display: flex; align-items: center; gap: 15px; }
   .mobile-lot-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
   .mobile-lot-heading .asset { min-width: 0; }
   .mobile-lot-heading .asset > div { min-width: 0; }
+  .mobile-lot .asset strong, .mobile-lot .asset small { display: block; }
   .mobile-lot-heading .asset small { max-width: 115px; overflow: hidden; text-overflow: ellipsis; }
   .mobile-lot .gate-cell { text-align: right; min-width: 0; }
   .mobile-lot .gate-reason { max-width: 130px; }
@@ -283,9 +284,9 @@ footer > div { display: flex; align-items: center; gap: 15px; }
 @media print {
   @page { size: letter portrait; margin: .45in; }
   html, body { background: #fff; }
-  body * { visibility: hidden !important; }
-  .specimen-card, .specimen-card * { visibility: visible !important; }
-  .specimen-card { position: absolute; inset: 0 auto auto 0; width: 100%; margin: 0; padding: 16px; border: 1px solid #555; border-radius: 0; box-shadow: none; background: #fff; break-inside: avoid; }
+  body > :not(#main-content), #main-content > :not(.container), #main-content > .container > :not(.specimen-card) { display: none !important; }
+  #main-content > .container { max-width: none; margin: 0; padding: 0; }
+  .specimen-card { width: 100%; margin: 0; padding: 16px; border: 1px solid #555; border-radius: 0; box-shadow: none; background: #fff; break-inside: avoid; }
   .specimen-parts { gap: 14px; }
   .specimen-table { min-width: 0; }
 }

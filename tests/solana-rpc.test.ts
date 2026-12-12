@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
 import { createServer } from "node:http";
 import { mock, test } from "node:test";
-import { Connection, PublicKey } from "@solana/web3.js";
+import { Connection, PublicKey, SolanaJSONRPCError, SolanaJSONRPCErrorCode } from "@solana/web3.js";
 import { fetchWalletHistory } from "../src/lib/solana-history.ts";
 
-test("Solana RPC client handles single and batch requests with the jayson override", async () => {
+test("Solana RPC client requests parsed transactions individually", async () => {
   const methods: string[] = [];
   const server = createServer((request, response) => {
     let body = "";
@@ -12,14 +12,16 @@ test("Solana RPC client handles single and batch requests with the jayson overri
     request.on("data", (chunk: string) => { body += chunk; });
     request.on("end", () => {
       const input: { id: string; method: string } | { id: string; method: string }[] = JSON.parse(body);
-      const reply = (rpc: { id: string; method: string }) => {
-        methods.push(rpc.method);
-        const result = rpc.method === "getTokenAccountsByOwner" ? { context: { slot: 1 }, value: [] }
-          : rpc.method === "getSignaturesForAddress" ? [] : null;
-        return { jsonrpc: "2.0", id: rpc.id, result };
-      };
+      if (Array.isArray(input)) {
+        response.writeHead(400);
+        response.end("Batch requests are unsupported");
+        return;
+      }
+      methods.push(input.method);
+      const result = input.method === "getTokenAccountsByOwner" ? { context: { slot: 1 }, value: [] }
+        : input.method === "getSignaturesForAddress" ? [] : null;
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify(Array.isArray(input) ? input.map(reply) : reply(input)));
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: input.id, result }));
     });
 
   });
@@ -31,7 +33,10 @@ test("Solana RPC client handles single and batch requests with the jayson overri
     const owner = new PublicKey("11111111111111111111111111111111");
     const accounts = await connection.getParsedTokenAccountsByOwner(owner, { programId: owner });
     const signatures = await connection.getSignaturesForAddress(owner, { limit: 50 });
-    const transactions = await connection.getParsedTransactions(["signature-1", "signature-2"], { maxSupportedTransactionVersion: 0 });
+    const transactions = [
+      await connection.getParsedTransaction("signature-1", { maxSupportedTransactionVersion: 0 }),
+      await connection.getParsedTransaction("signature-2", { maxSupportedTransactionVersion: 0 }),
+    ];
     assert.deepEqual(accounts.value, []);
     assert.deepEqual(signatures, []);
     assert.deepEqual(transactions, [null, null]);
@@ -51,11 +56,23 @@ test("wallet history includes and deduplicates token-account signatures", async 
   }));
   mock.method(Connection.prototype, "getBalance", async () => 1_000_000_000);
   mock.method(Connection.prototype, "getSignaturesForAddress", async (address: PublicKey) => address.equals(owner) ? [signature] : [signature, { ...signature, signature: "account-only", slot: 2 }]);
-  mock.method(Connection.prototype, "getParsedTransactions", async (signatures: string[]) => signatures.map(() => null));
+  const requested: string[] = [];
+  mock.method(Connection.prototype, "getParsedTransaction", async (id: string, config?: { maxSupportedTransactionVersion?: number }) => {
+    requested.push(id);
+    assert.equal(config?.maxSupportedTransactionVersion, 0);
+    if (id === "account-only") throw new SolanaJSONRPCError({ code: SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION, message: "Unsupported transaction version" });
+    return {
+      slot: 1, blockTime: 1700000000,
+      transaction: { signatures: [id], message: { accountKeys: [{ pubkey: owner, signer: true, writable: true }], instructions: [], recentBlockhash: "blockhash" } },
+      meta: { err: null, fee: 0, preBalances: [0], postBalances: [1_000_000_000] },
+    };
+  });
   try {
     const history = await fetchWalletHistory(owner.toBase58(), "test-key");
     assert.equal(history.signaturesChecked, 2);
-    assert.equal(history.missingTransactions, 2);
+    assert.equal(history.missingTransactions, 1);
+    assert.deepEqual(requested, ["account-only", "shared"]);
+    assert.deepEqual(history.changes, [{ signature: "shared", timestamp: 1700000000, mint: "native:SOL", quantity: 1 }]);
     assert.equal(history.balances[account.toBase58()].quantity, 2);
     assert.equal(history.balances["native:SOL"].quantity, 1);
   } finally { mock.restoreAll(); }
@@ -78,10 +95,20 @@ test("token account history is prioritized by estimated USD balance", async () =
     if (!address.equals(owner)) requested.push(address.toBase58());
     return [];
   });
-  mock.method(Connection.prototype, "getParsedTransactions", async () => []);
   try {
     await fetchWalletHistory(owner.toBase58(), "test-key", undefined, async () => ({ low: 0.001, high: 10 }));
     assert.deepEqual(requested, [higherValue.toBase58(), lowerValue.toBase58()]);
+  } finally { mock.restoreAll(); }
+});
+
+test("wallet history surfaces other transaction RPC failures", async () => {
+  const owner = new PublicKey("11111111111111111111111111111111");
+  mock.method(Connection.prototype, "getParsedTokenAccountsByOwner", async () => ({ context: { slot: 1 }, value: [] }));
+  mock.method(Connection.prototype, "getBalance", async () => 0);
+  mock.method(Connection.prototype, "getSignaturesForAddress", async () => [{ signature: "tx", slot: 1, err: null, memo: null, blockTime: 1700000000 }]);
+  mock.method(Connection.prototype, "getParsedTransaction", async () => { throw new Error("RPC unavailable"); });
+  try {
+    await assert.rejects(fetchWalletHistory(owner.toBase58(), "test-key"), /RPC unavailable/);
   } finally { mock.restoreAll(); }
 });
 
