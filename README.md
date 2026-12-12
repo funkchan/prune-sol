@@ -27,8 +27,10 @@ Create `.env.local` as described above, then build and run the production image:
 
 ```sh
 docker build -t prune .
-docker run -p 3000:3000 --env-file .env.local prune
+docker run -p 127.0.0.1:3000:3000 --init --restart unless-stopped --env-file .env.local prune
 ```
+
+The loopback-only port binding is intended for use behind a Cloudflare Tunnel; do not expose port 3000 publicly. Docker's `--env-file` does not strip quotes or `export`, so use plain `KEY=value` lines. The `.next/cache` used by `revalidate: 900` is ephemeral unless you mount it as persistent storage.
 
 ## Method and limitations
 

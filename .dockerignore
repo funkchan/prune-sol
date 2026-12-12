@@ -5,10 +5,12 @@ node_modules
 .data
 .cache
 coverage
+out
 *.log
 .DS_Store
 **/.DS_Store
 Thumbs.db
 **/Thumbs.db
 *.pem
+*.key
 *.tsbuildinfo
