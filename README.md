@@ -21,6 +21,15 @@ Open [http://localhost:3000](http://localhost:3000). An empty wallet shows clear
 
 Never put these keys in `NEXT_PUBLIC_` variables, source control, or client code. Do not enter a private key or seed phrase. Your public wallet address is sent to Alchemy; token mints and trade sizes are sent to CoinGecko and Jupiter for market data and quotes.
 
+## Docker
+
+Create `.env.local` as described above, then build and run the production image:
+
+```sh
+docker build -t prune .
+docker run -p 3000:3000 --env-file .env.local prune
+```
+
 ## Method and limitations
 
 - The live preview fetches the SOL balance, standard SPL token accounts, up to 100 recent wallet signatures, and up to 20 signatures for the 10 highest-value token accounts (ranked from prices for at most 200 candidate mints). It deduplicates and fetches at most 100 parsed transactions in paced batches. Owner token-balance changes and fee-adjusted native SOL changes are treated as acquisitions or disposals. This is **not** protocol-level swap decoding: transfers, internal moves, account rent, fees, wrapped SOL conversions, Token-2022, closed or additional token accounts, older transactions, and missing transactions can make history incomplete. Transfers do not necessarily establish a new cost basis. Native SOL and wrapped SOL are tracked separately.

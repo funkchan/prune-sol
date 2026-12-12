@@ -1,0 +1,14 @@
+.git
+node_modules
+.next
+.env*
+.data
+.cache
+coverage
+*.log
+.DS_Store
+**/.DS_Store
+Thumbs.db
+**/Thumbs.db
+*.pem
+*.tsbuildinfo
