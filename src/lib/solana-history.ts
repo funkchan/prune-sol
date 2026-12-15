@@ -7,6 +7,15 @@ const MAX_SIGNATURES = 100;
 const MAX_TOKEN_ACCOUNTS = 10;
 const MAX_RANKED_MINTS = 200;
 const ACCOUNT_SIGNATURES = 20;
+const SCAN_BUDGET_MS = 45_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_RATE_LIMIT_RETRIES = 5;
+const HISTORY_CACHE_TTL_MS = 10 * 60_000;
+const HISTORY_CACHE_MAX_ENTRIES = 200;
+
+let requestQueue = Promise.resolve();
+let nextRequestAt = 0;
+const historyCache = new Map<string, { expiresAt: number; history: WalletHistory }>();
 
 export interface TokenChange { signature: string; timestamp: number; mint: string; quantity: number }
 export interface WalletHistory {
@@ -18,15 +27,51 @@ export interface WalletHistory {
   truncatedHistory: boolean;
 }
 
+class RpcRateLimitError extends Error {
+  constructor() {
+    super("RPC busy, retry in a minute");
+    this.name = "RpcRateLimitError";
+  }
+}
+
+class RpcScanDeadlineError extends Error {
+  constructor() {
+    super("Alchemy RPC scan exceeded its 45-second budget.");
+    this.name = "RpcScanDeadlineError";
+  }
+}
+
 function retryAfterMs(response: Response, retry: number): number {
+  const backoff = Math.min(4_000, 500 * 2 ** retry);
+  const jitteredBackoff = Math.floor(backoff * (0.8 + Math.random() * 0.4));
   const value = response.headers.get("retry-after");
   if (value) {
     const seconds = Number(value);
-    if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+    if (Number.isFinite(seconds)) return Math.max(jitteredBackoff, seconds * 1000);
     const dateDelay = Date.parse(value) - Date.now();
-    if (Number.isFinite(dateDelay)) return Math.max(0, dateDelay);
+    if (Number.isFinite(dateDelay)) return Math.max(jitteredBackoff, dateDelay);
   }
-  return 250 * (retry + 1) + Math.floor(Math.random() * 200);
+  return jitteredBackoff;
+}
+
+function configuredMinIntervalMs(): number {
+  const value = process.env.ALCHEMY_MIN_INTERVAL_MS;
+  if (value === undefined) return 250;
+  const interval = Number(value);
+  return Number.isInteger(interval) && interval >= 0 ? interval : 250;
+}
+
+function isRateLimitError(error: unknown): boolean {
+  return error instanceof RpcRateLimitError || (error instanceof Error && error.message === "RPC busy, retry in a minute");
+}
+
+function cloneHistory(history: WalletHistory): WalletHistory {
+  return {
+    ...history,
+    balances: Object.fromEntries(Object.entries(history.balances).map(([mint, balance]) => [mint, { ...balance }])),
+    balanceUsd: { ...history.balanceUsd },
+    changes: history.changes.map((change) => ({ ...change })),
+  };
 }
 
 function safeRpcError(error: unknown, apiKey: string): Error {
@@ -54,6 +99,17 @@ async function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+async function waitForQueue(previous: Promise<void>, timeoutMs: number, signal: AbortSignal): Promise<void> {
+  const timeoutController = new AbortController();
+  const deadline = waitFor(timeoutMs, AbortSignal.any([signal, timeoutController.signal]))
+    .then(() => { throw new RpcScanDeadlineError(); });
+  try {
+    await Promise.race([previous, deadline]);
+  } finally {
+    timeoutController.abort();
+  }
+}
+
 async function fetchWalletHistoryImpl(
   wallet: string,
   apiKey: string,
@@ -64,20 +120,23 @@ async function fetchWalletHistoryImpl(
   const startedAt = Date.now();
   const operationController = new AbortController();
   const operationSignal = signal ? AbortSignal.any([signal, operationController.signal]) : operationController.signal;
-  let requestQueue = Promise.resolve();
-  let nextRequestAt = 0;
   const pacedFetch: typeof fetch = async (input, init) => {
     for (let retry = 0; ; retry++) {
       if (operationSignal.aborted) throw operationSignal.reason;
       let unlock = () => {};
       const previous = requestQueue;
       requestQueue = new Promise<void>((resolve) => { unlock = resolve; });
-      await previous;
       try {
+        const remainingBeforePacing = SCAN_BUDGET_MS - (Date.now() - startedAt);
+        if (remainingBeforePacing <= 0) throw new RpcScanDeadlineError();
+        await waitForQueue(previous, remainingBeforePacing, operationSignal);
         const pacingDelay = Math.max(0, nextRequestAt - Date.now());
+        if (pacingDelay >= remainingBeforePacing) throw new RpcScanDeadlineError();
         if (pacingDelay) await waitFor(pacingDelay, operationSignal);
-        nextRequestAt = Date.now() + 250;
-        const requestSignal = AbortSignal.timeout(10_000);
+        const remainingBeforeRequest = SCAN_BUDGET_MS - (Date.now() - startedAt);
+        if (remainingBeforeRequest <= 0) throw new RpcScanDeadlineError();
+        nextRequestAt = Date.now() + configuredMinIntervalMs();
+        const requestSignal = AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remainingBeforeRequest));
         const combinedSignal = AbortSignal.any([operationSignal, requestSignal]);
         let response: Response;
         try {
@@ -87,14 +146,10 @@ async function fetchWalletHistoryImpl(
           if (requestSignal.aborted) throw new Error("Alchemy RPC request timed out.");
           throw safeRpcError(error, apiKey);
         }
-        if (response.status !== 429 || retry >= 2) {
-          if (response.status === 429) throw new Error("RPC busy, retry in a minute");
-          return response;
-        }
+        if (response.status !== 429) return response;
+        if (retry >= MAX_RATE_LIMIT_RETRIES) throw new RpcRateLimitError();
         const delay = retryAfterMs(response, retry);
-        if (Date.now() - startedAt + delay + 10_000 >= 45_000) {
-          throw new Error("RPC busy, retry in a minute");
-        }
+        if (delay >= SCAN_BUDGET_MS - (Date.now() - startedAt)) throw new RpcRateLimitError();
         await waitFor(delay, operationSignal);
       } finally {
         unlock();
@@ -151,7 +206,14 @@ async function fetchWalletHistoryImpl(
   const signaturesById = new Map(ownerSignatures.map((signature) => [signature.signature, signature]));
   let truncatedHistory = ownerSignatures.length === MAX_SIGNATURES || accounts.value.length > MAX_TOKEN_ACCOUNTS || accountMints.size > MAX_RANKED_MINTS;
   for (const { account } of rankedAccounts.slice(0, MAX_TOKEN_ACCOUNTS)) {
-    const accountSignatures = await connection.getSignaturesForAddress(account.pubkey, { limit: ACCOUNT_SIGNATURES });
+    let accountSignatures: Awaited<ReturnType<Connection["getSignaturesForAddress"]>>;
+    try {
+      accountSignatures = await connection.getSignaturesForAddress(account.pubkey, { limit: ACCOUNT_SIGNATURES });
+    } catch (error) {
+      if (!isRateLimitError(error)) throw error;
+      truncatedHistory = true;
+      break;
+    }
     if (accountSignatures.length === ACCOUNT_SIGNATURES) truncatedHistory = true;
     for (const signature of accountSignatures) signaturesById.set(signature.signature, signature);
   }
@@ -165,7 +227,7 @@ async function fetchWalletHistoryImpl(
   const successful = signatures.filter((signature) => !signature.err);
   const changes: TokenChange[] = [];
   let missingTransactions = 0;
-  for (const signature of successful) {
+  for (const [index, signature] of successful.entries()) {
     let tx: Awaited<ReturnType<Connection["getParsedTransaction"]>>;
     try {
       tx = await connection.getParsedTransaction(signature.signature, { maxSupportedTransactionVersion: 0 });
@@ -173,6 +235,11 @@ async function fetchWalletHistoryImpl(
       if (error instanceof SolanaJSONRPCError && error.code === SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION) {
         missingTransactions++;
         continue;
+      }
+      if (isRateLimitError(error)) {
+        missingTransactions += successful.length - index;
+        truncatedHistory = true;
+        break;
       }
       throw error;
     }
@@ -208,8 +275,29 @@ export async function fetchWalletHistory(
   signal?: AbortSignal,
   getSpotPrices?: (mints: string[]) => Promise<Record<string, number>>,
 ): Promise<WalletHistory> {
+  const cacheKey = new PublicKey(wallet).toBase58();
+  if (signal?.aborted) throw signal.reason;
+  const cached = historyCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      historyCache.delete(cacheKey);
+      historyCache.set(cacheKey, cached);
+      return cloneHistory(cached.history);
+    }
+    historyCache.delete(cacheKey);
+  }
   try {
-    return await fetchWalletHistoryImpl(wallet, apiKey, signal, getSpotPrices);
+    const history = await fetchWalletHistoryImpl(wallet, apiKey, signal, getSpotPrices);
+    if (!signal?.aborted) {
+      historyCache.delete(cacheKey);
+      historyCache.set(cacheKey, { expiresAt: Date.now() + HISTORY_CACHE_TTL_MS, history: cloneHistory(history) });
+      while (historyCache.size > HISTORY_CACHE_MAX_ENTRIES) {
+        const oldestKey = historyCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        historyCache.delete(oldestKey);
+      }
+    }
+    return history;
   } catch (error) {
     if (error instanceof Error && error.name === "CoinGeckoError") throw error;
     throw safeRpcError(error, apiKey);

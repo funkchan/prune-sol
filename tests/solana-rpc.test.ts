@@ -4,6 +4,24 @@ import { mock, test } from "node:test";
 import { Connection, PublicKey, SolanaJSONRPCError, SolanaJSONRPCErrorCode } from "@solana/web3.js";
 import { fetchWalletHistory } from "../src/lib/solana-history.ts";
 
+function walletFor(seed: number): string {
+  return new PublicKey(Uint8Array.from({ length: 32 }, (_, index) => (seed + index) % 256)).toBase58();
+}
+
+function rpcSuccess(payload: { id: string | number; method: string }) {
+  const result = payload.method === "getTokenAccountsByOwner" ? { context: { slot: 1 }, value: [] }
+    : payload.method === "getSignaturesForAddress" ? []
+      : payload.method === "getBalance" ? { context: { slot: 1 }, value: 0 } : null;
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: payload.id, result }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function readRpcRequest(init?: RequestInit): { id: string | number; method: string } {
+  return JSON.parse(String(init?.body)) as { id: string | number; method: string };
+}
+
 test("Solana RPC client requests parsed transactions individually", async () => {
   const methods: string[] = [];
   const server = createServer((request, response) => {
@@ -47,7 +65,7 @@ test("Solana RPC client requests parsed transactions individually", async () => 
 });
 
 test("wallet history includes and deduplicates token-account signatures", async () => {
-  const owner = new PublicKey("11111111111111111111111111111111");
+  const owner = new PublicKey(walletFor(1));
   const account = new PublicKey("So11111111111111111111111111111111111111112");
   const signature = { signature: "shared", slot: 1, err: null, memo: null, blockTime: 1700000000 };
   mock.method(Connection.prototype, "getParsedTokenAccountsByOwner", async () => ({
@@ -79,7 +97,7 @@ test("wallet history includes and deduplicates token-account signatures", async 
 });
 
 test("token account history is prioritized by estimated USD balance", async () => {
-  const owner = new PublicKey("11111111111111111111111111111111");
+  const owner = new PublicKey(walletFor(2));
   const lowerValue = new PublicKey("So11111111111111111111111111111111111111112");
   const higherValue = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
   const requested: string[] = [];
@@ -102,7 +120,7 @@ test("token account history is prioritized by estimated USD balance", async () =
 });
 
 test("wallet history surfaces other transaction RPC failures", async () => {
-  const owner = new PublicKey("11111111111111111111111111111111");
+  const owner = new PublicKey(walletFor(3));
   mock.method(Connection.prototype, "getParsedTokenAccountsByOwner", async () => ({ context: { slot: 1 }, value: [] }));
   mock.method(Connection.prototype, "getBalance", async () => 0);
   mock.method(Connection.prototype, "getSignaturesForAddress", async () => [{ signature: "tx", slot: 1, err: null, memo: null, blockTime: 1700000000 }]);
@@ -112,19 +130,90 @@ test("wallet history surfaces other transaction RPC failures", async () => {
   } finally { mock.restoreAll(); }
 });
 
-test("Alchemy rate limits return a retry-friendly error and RPC calls are paced", async () => {
+test("Alchemy retries a 429 and caches the completed wallet history", async () => {
   const originalFetch = globalThis.fetch;
-  const requestTimes: number[] = [];
-  globalThis.fetch = async () => {
-    requestTimes.push(Date.now());
-    return new Response("rate limited", { status: 429 });
+  const wallet = walletFor(4);
+  let requests = 0;
+  globalThis.fetch = async (_input, init) => {
+    const payload = readRpcRequest(init);
+    requests++;
+    if (requests === 1) return new Response("rate limited", { status: 429 });
+    return rpcSuccess(payload);
   };
   try {
-    await assert.rejects(fetchWalletHistory("11111111111111111111111111111111", "test-key"), /RPC busy, retry in a minute/);
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    assert.ok(requestTimes.length >= 2);
-    assert.ok(requestTimes[1] - requestTimes[0] >= 200);
+    const history = await fetchWalletHistory(wallet, "test-key");
+    assert.equal(history.signaturesChecked, 0);
+    assert.equal(requests, 4);
+    await fetchWalletHistory(wallet, "test-key");
+    assert.equal(requests, 4);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("first-stage rate limiting returns the retry-friendly RPC busy error", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response("rate limited", {
+    status: 429,
+    headers: { "retry-after": "60" },
+  });
+  try {
+    await assert.rejects(fetchWalletHistory(walletFor(9), "test-key"), /RPC busy, retry in a minute/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("persistent transaction-loop rate limiting returns partial truncated history", async () => {
+  const originalFetch = globalThis.fetch;
+  const wallet = walletFor(5);
+  let transactionRequests = 0;
+  globalThis.fetch = async (_input, init) => {
+    const payload = readRpcRequest(init);
+    if (payload.method === "getTransaction") {
+      transactionRequests++;
+      return new Response("rate limited", { status: 429 });
+    }
+    if (payload.method === "getSignaturesForAddress") {
+      return new Response(JSON.stringify({
+        jsonrpc: "2.0",
+        id: payload.id,
+        result: [
+          { signature: "transaction-1", slot: 2, err: null, memo: null, blockTime: 1700000000 },
+          { signature: "transaction-2", slot: 1, err: null, memo: null, blockTime: 1700000000 },
+        ],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return rpcSuccess(payload);
+  };
+  try {
+    const history = await fetchWalletHistory(wallet, "test-key");
+    assert.equal(transactionRequests, 6);
+    assert.equal(history.signaturesChecked, 2);
+    assert.equal(history.missingTransactions, 2);
+    assert.equal(history.truncatedHistory, true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("concurrent wallet scans share the process-wide RPC pacer", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalInterval = process.env.ALCHEMY_MIN_INTERVAL_MS;
+  const requestTimes: number[] = [];
+  process.env.ALCHEMY_MIN_INTERVAL_MS = "250";
+  globalThis.fetch = async (_input, init) => {
+    requestTimes.push(Date.now());
+    return rpcSuccess(readRpcRequest(init));
+  };
+  try {
+    await Promise.all([
+      fetchWalletHistory(walletFor(6), "test-key"),
+      fetchWalletHistory(walletFor(7), "test-key"),
+    ]);
+    assert.equal(requestTimes.length, 6);
+    for (let index = 1; index < requestTimes.length; index++) {
+      assert.ok(requestTimes[index] - requestTimes[index - 1] >= 200);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalInterval === undefined) delete process.env.ALCHEMY_MIN_INTERVAL_MS;
+    else process.env.ALCHEMY_MIN_INTERVAL_MS = originalInterval;
+  }
 });
 
 test("Alchemy errors redact endpoint URLs and API keys", async () => {
@@ -132,7 +221,7 @@ test("Alchemy errors redact endpoint URLs and API keys", async () => {
   const apiKey = "sensitive-test-api-key";
   globalThis.fetch = async (input) => { throw new Error(`Request failed for ${String(input)}`); };
   try {
-    await assert.rejects(fetchWalletHistory("11111111111111111111111111111111", apiKey), (error: Error) => {
+    await assert.rejects(fetchWalletHistory(walletFor(8), apiKey), (error: Error) => {
       assert.doesNotMatch(error.message, /sensitive-test-api-key|g\.alchemy\.com/);
       return true;
     });
