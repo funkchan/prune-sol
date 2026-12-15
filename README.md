@@ -55,10 +55,14 @@ docker run -p 127.0.0.1:3000:3000 --init --restart unless-stopped --env-file .en
 
 The loopback-only port binding is intended for use behind a Cloudflare Tunnel; do not expose port 3000 publicly. Docker's `--env-file` does not strip quotes or `export`, so use plain `KEY=value` lines. The `.next/cache` used by `revalidate: 900` is ephemeral unless you mount it as persistent storage.
 
-For a standalone production build without Docker:
+For a direct standalone production run without Docker, export the required runtime environment variables first:
 
 ```sh
-npm run build && node .next/standalone/server.js
+npm run build
+mkdir -p .next/standalone/.next
+cp -R .next/static .next/standalone/.next/
+cp -R public .next/standalone/ 2>/dev/null || true
+node .next/standalone/server.js
 ```
 
 ## Method and limitations
