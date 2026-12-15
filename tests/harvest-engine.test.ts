@@ -61,12 +61,13 @@ test("CSV filters harvests, keeps two USD decimals and protects spreadsheet cell
   assert.match(csv, /"'=HYPERLINK\(""x""\)"/);
   assert.match(csv, /"Open \(unsold\)"/);
   assert.match(csv, /"Analytical estimate, not tax advice"/);
+  assert.match(csv, /"Data powered by CoinGecko API \(https:\/\/www\.coingecko\.com\/en\/api\)"/);
   assert.match(csv, /"Wash-sale caveat"/);
   assert.match(csv, /"Description of property"/);
   assert.match(csv, /"100\.00","200\.00","-100\.00","Short-Term","24\.00"/);
   assert.match(csv, /"OTHER","HARVEST","live"/);
-  assert.equal(csv.trim().split("\r\n").length, 5);
-  assert.equal(generateCsv(lots, "all", "demo", asOf, ["review\r\nme"]).trim().split("\r\n").length, 7);
+  assert.equal(csv.trim().split("\r\n").length, 6);
+  assert.equal(generateCsv(lots, "all", "demo", asOf, ["review\r\nme"]).trim().split("\r\n").length, 8);
   assert.doesNotMatch(generateCsv(lots, "all", "demo", asOf, ["review\r\nme"]), /review\r\nme/);
   assert.ok(csv.endsWith("\r\n"));
 });

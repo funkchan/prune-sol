@@ -116,6 +116,7 @@ export function generateCsv(lots: HarvestLot[], filter: "all" | "harvest" = "all
   const metadata = [
     ["Prune tax-loss estimate", `${mode.toUpperCase()} scan`, asOf.slice(0, 10)],
     ["Analytical estimate, not tax advice"],
+    ["Data powered by CoinGecko API (https://www.coingecko.com/en/api)"],
     ...warnings.slice(0, 3).map((warning) => ["Scan warning", warning.slice(0, 400)]),
     ["Wash-sale caveat", "Wash-sale rules and digital-asset tax treatment may apply; consult a qualified tax professional."],
   ].map((row) => row.map((cell) => csvCell(cell)).join(","));

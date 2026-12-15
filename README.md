@@ -4,6 +4,29 @@ Prune is a read-only Solana tax-loss harvesting **preview**. It estimates tax sa
 
 Market data attribution: Data powered by [CoinGecko API](https://www.coingecko.com/en/api).
 
+## Live demo
+
+Visit [prune.selfhosters.me](https://prune.selfhosters.me). Leave the wallet empty or click **Explore demo data** to see the demo ledger.
+
+## How CoinGecko API is used
+
+CoinGecko onchain token prices value holdings, token pools provide liquidity depth for the slippage estimate, and daily pool OHLCV provides acquisition-day cost basis. Historical pricing tries up to five pools and caps OHLCV requests per scan. Calls are made server-side; spot prices, pool information, and daily candles are cached for 15 minutes.
+
+## How Solana is used
+
+Read-only Solana mainnet RPC calls retrieve the SOL balance, SPL token accounts, wallet and token-account signatures, and parsed transactions to reconstruct acquisitions and disposals. Replacement quotes come from Jupiter. Prune never connects a wallet or signs transactions.
+
+## Screenshots
+
+![Desktop preview](docs/screenshots/desktop.png)
+Desktop: the first screen of the live preview.
+
+![Full desktop preview](docs/screenshots/desktop-full.png)
+Desktop: the full-page preview.
+
+<img src="docs/screenshots/mobile.png" alt="Mobile preview" width="320">
+Mobile: the first screen of the live preview.
+
 ## Run locally
 
 Requires Node.js 22.6 or later and npm.
@@ -32,6 +55,16 @@ docker run -p 127.0.0.1:3000:3000 --init --restart unless-stopped --env-file .en
 
 The loopback-only port binding is intended for use behind a Cloudflare Tunnel; do not expose port 3000 publicly. Docker's `--env-file` does not strip quotes or `export`, so use plain `KEY=value` lines. The `.next/cache` used by `revalidate: 900` is ephemeral unless you mount it as persistent storage.
 
+For a direct standalone production run without Docker, export the required runtime environment variables first:
+
+```sh
+npm run build
+mkdir -p .next/standalone/.next
+cp -R .next/static .next/standalone/.next/
+cp -R public .next/standalone/ 2>/dev/null || true
+node .next/standalone/server.js
+```
+
 ## Method and limitations
 
 - The live preview fetches the SOL balance, standard SPL token accounts, up to 100 recent wallet signatures, and up to 20 signatures for the 10 highest-value token accounts (ranked from prices for at most 200 candidate mints). It deduplicates and fetches at most 100 parsed transactions in paced batches. Owner token-balance changes and fee-adjusted native SOL changes are treated as acquisitions or disposals. This is **not** protocol-level swap decoding: transfers, internal moves, account rent, fees, wrapped SOL conversions, Token-2022, closed or additional token accounts, older transactions, and missing transactions can make history incomplete. Transfers do not necessarily establish a new cost basis. Native SOL and wrapped SOL are tracked separately.
@@ -49,7 +82,7 @@ Prune is not tax, legal, or investment advice.
 - `GET /api/health`: basic service status; it does not disclose whether live-scan keys are configured.
 - `POST /api/scan`: `{ "wallet": "" | "demo" | "<Solana address>", "rates": { "shortTerm": 0.24, "longTerm": 0.15 }, "method": "FIFO" | "HIFO" }`.
 - `POST /api/export/csv?filter=harvest|all&mode=demo|live`: `{ "lots": [...], "rates": { "shortTerm": 0.24, "longTerm": 0.15 }, "asOf": "<scan timestamp>" }`. The server recomputes the gate from supplied lots; no live data is refreshed during export.
-- POST routes require JSON, a same-origin `Origin`, and are rate-limited per IP and globally. Live scans have a 45-second deadline, two concurrent scan slots per server process, and a 10-minute in-process result cache keyed by wallet, tax rates, and lot method.
+- POST routes require JSON, a same-origin `Origin`, and are rate-limited per IP and globally. Live scans have a 45-second deadline, two concurrent scan slots per server process, and a 10-minute in-process result cache keyed by wallet, tax rates, and lot method. Solana history requests share a process-wide pacer, configurable with `ALCHEMY_MIN_INTERVAL_MS` (default 250 ms), and completed wallet histories are cached for 10 minutes.
 
 ```sh
 npm test
