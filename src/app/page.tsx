@@ -15,15 +15,14 @@ const date = (value: string) => new Date(value).toLocaleDateString("en-US", { mo
 const apiLink = <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data powered by CoinGecko API</a>;
 const tokenStyleSymbols = new Set(["sol", "bonk", "jup", "wif"]);
 const tokenClass = (symbol: string) => `token-${tokenStyleSymbols.has(symbol.toLowerCase()) ? symbol.toLowerCase() : "default"}`;
+const GENERIC_API_ERROR = "Scan failed on our side. Try again, or explore demo data.";
 
 async function readApiPayload(response: Response): Promise<unknown> {
-  if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) {
-    throw new Error(response.ok ? "Unexpected response from the server." : `Request failed (${response.status}). Please retry.`);
-  }
+  if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) return undefined;
   try {
     return await response.json() as unknown;
   } catch {
-    throw new Error(`Request failed (${response.status}). Please retry.`);
+    return undefined;
   }
 }
 
@@ -34,11 +33,17 @@ function isScanResult(value: unknown): value is ScanResult {
     Array.isArray(result.lots) && Array.isArray(result.warnings);
 }
 
-function apiError(payload: unknown, fallback: string): string {
-  if (typeof payload === "object" && payload !== null && "error" in payload && typeof payload.error === "string") {
-    return payload.error;
-  }
-  return fallback;
+function apiError(payload: unknown, status: number): string {
+  const message = typeof payload === "object" && payload !== null && "error" in payload && typeof payload.error === "string"
+    ? payload.error
+    : "";
+  const normalizedMessage = message.trim();
+  if (normalizedMessage.toLowerCase() === "internal error") return GENERIC_API_ERROR;
+  if (status === 429) return normalizedMessage || "Too many requests. Please retry shortly.";
+  if (status === 503 && normalizedMessage) return normalizedMessage;
+  if (status === 504 && normalizedMessage.toLowerCase().includes("timed out after 45 seconds")) return normalizedMessage;
+  if (status >= 500 || !normalizedMessage) return GENERIC_API_ERROR;
+  return normalizedMessage;
 }
 
 export default function Home() {
@@ -72,6 +77,7 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
   const [announcement, setAnnouncement] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const abortController = useRef<AbortController | null>(null);
+  const walletInput = useRef<HTMLInputElement>(null);
   const overviewHeading = useRef<HTMLHeadingElement>(null);
 
   const harvestable = result.lots.filter((lot) => lot.status === "HARVEST");
@@ -81,6 +87,11 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
   const totalNetBenefit = harvestable.reduce((total, lot) => total + (lot.netBenefit ?? 0), 0);
   const blockedLoss = blocked.reduce((total, lot) => total + lot.loss, 0);
   const blockedNetBenefit = blocked.reduce((total, lot) => total + (lot.netBenefit ?? 0), 0);
+
+  function showError(message: string) {
+    setError(message);
+    walletInput.current?.focus();
+  }
 
   async function runScan(useDemo = false) {
     const controller = new AbortController();
@@ -97,8 +108,16 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
         signal: controller.signal,
       });
       const payload = await readApiPayload(response);
-      if (!response.ok) throw new Error(apiError(payload, "Unable to scan wallet."));
-      if (!isScanResult(payload)) throw new Error("The scan returned an unexpected response.");
+      if (!response.ok) {
+        const message = apiError(payload, response.status);
+        showError(message);
+        setWalletInvalid(message.includes("valid Solana wallet"));
+        return;
+      }
+      if (!isScanResult(payload)) {
+        showError(GENERIC_API_ERROR);
+        return;
+      }
       const data = payload;
       setResult(data);
       setScannedRates({ shortTerm: Number(taxRate), longTerm: Number(longTermRate) });
@@ -111,9 +130,7 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
       if (err instanceof Error && err.name === "AbortError") {
         setAnnouncement("Scan cancelled.");
       } else {
-        const message = err instanceof Error ? err.message : "Unable to scan wallet.";
-        setError(message);
-        setWalletInvalid(message.includes("valid Solana wallet"));
+        showError(GENERIC_API_ERROR);
       }
     } finally {
       abortController.current = null;
@@ -135,7 +152,8 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
         body: JSON.stringify({ lots: result.lots, rates: scannedRates, asOf: result.asOf, warnings: result.warnings }),
       });
       if (!response.ok) {
-        throw new Error(apiError(await readApiPayload(response), "Unable to export CSV."));
+        showError(apiError(await readApiPayload(response), response.status));
+        return;
       }
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -144,8 +162,8 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
       link.click();
       URL.revokeObjectURL(url);
       setAnnouncement("CSV saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to export CSV.");
+    } catch {
+      showError(GENERIC_API_ERROR);
     } finally {
       setExporting(false);
     }
@@ -174,7 +192,7 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
         <section className="scan-panel" aria-label="Scan wallet">
           <div className="scan-heading"><div><span className="overline light">READ-ONLY WALLET REVIEW</span><h2>Review your holdings</h2><p>No wallet connection or signing required.</p></div><div className="private-note"><LockKeyhole size={14} /><span>READ-ONLY ANALYSIS</span></div></div>
           <form className="scan-form" onSubmit={(event) => { event.preventDefault(); void runScan(); }}>
-            <label className="wallet-field"><span>WALLET ADDRESS</span><div><Wallet size={17} /><input value={wallet} onChange={(event) => { setWallet(event.target.value); setWalletInvalid(false); }} placeholder="Enter your Solana wallet address" aria-label="Solana wallet address" aria-invalid={walletInvalid || undefined} aria-describedby={walletInvalid ? "wallet-hint wallet-error" : "wallet-hint"} /></div><small id="wallet-hint">Public address only. Read-only scan.</small></label>
+            <label className="wallet-field"><span>WALLET ADDRESS</span><div><Wallet size={17} /><input ref={walletInput} value={wallet} onChange={(event) => { setWallet(event.target.value); setWalletInvalid(false); }} placeholder="Enter your Solana wallet address" aria-label="Solana wallet address" aria-invalid={walletInvalid || undefined} aria-describedby={error ? "wallet-hint wallet-error" : "wallet-hint"} /></div><small id="wallet-hint">Public address only. Read-only scan.</small></label>
             <label className="select-field"><span>SHORT-TERM TAX</span><div><select value={taxRate} onChange={(event) => setTaxRate(event.target.value)} aria-label="Short-term tax bracket">
               <option value="0.10">10%</option><option value="0.12">12%</option><option value="0.15">15%</option><option value="0.20">20%</option><option value="0.22">22%</option><option value="0.24">24%</option><option value="0.32">32%</option><option value="0.35">35%</option><option value="0.37">37%</option>
             </select><ChevronDown size={15} /></div></label>
@@ -248,7 +266,7 @@ function Ledger({ initialResult }: { initialResult: ScanResult }) {
 
 function LoadingState({ onCancel }: { onCancel: () => void }) {
   return <section className="loading-state" aria-label="Scanning wallet" aria-busy="true">
-    <div className="loading-heading"><div><span className="overline">LIVE WALLET SCAN</span><h3>Reviewing recent activity</h3><p>Fetching balances, history, and market estimates.</p></div><button type="button" className="cancel-button" onClick={onCancel}>Cancel scan</button></div>
+    <div className="loading-heading"><div><span className="overline">LIVE WALLET SCAN</span><h3>Reviewing recent activity</h3><p>Fetching balances, history, and market estimates. A live scan can take up to 45 seconds.</p></div><button type="button" className="cancel-button" onClick={onCancel}>Cancel scan</button></div>
     <div className="skeleton-summary" aria-hidden="true"><span /><span /><span /></div>
     <div className="skeleton-lines" aria-hidden="true"><span /><span /><span /><span /></div>
   </section>;

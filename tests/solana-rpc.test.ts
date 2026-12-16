@@ -52,8 +52,8 @@ test("Solana RPC client requests parsed transactions individually", async () => 
     const accounts = await connection.getParsedTokenAccountsByOwner(owner, { programId: owner });
     const signatures = await connection.getSignaturesForAddress(owner, { limit: 50 });
     const transactions = [
-      await connection.getParsedTransaction("signature-1", { maxSupportedTransactionVersion: 0 }),
-      await connection.getParsedTransaction("signature-2", { maxSupportedTransactionVersion: 0 }),
+      await connection.getParsedTransaction("signature-1", { maxSupportedTransactionVersion: 1 }),
+      await connection.getParsedTransaction("signature-2", { maxSupportedTransactionVersion: 1 }),
     ];
     assert.deepEqual(accounts.value, []);
     assert.deepEqual(signatures, []);
@@ -77,7 +77,7 @@ test("wallet history includes and deduplicates token-account signatures", async 
   const requested: string[] = [];
   mock.method(Connection.prototype, "getParsedTransaction", async (id: string, config?: { maxSupportedTransactionVersion?: number }) => {
     requested.push(id);
-    assert.equal(config?.maxSupportedTransactionVersion, 0);
+    assert.equal(config?.maxSupportedTransactionVersion, 1);
     if (id === "account-only") throw new SolanaJSONRPCError({ code: SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION, message: "Unsupported transaction version" });
     return {
       slot: 1, blockTime: 1700000000,

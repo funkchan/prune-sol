@@ -230,7 +230,7 @@ async function fetchWalletHistoryImpl(
   for (const [index, signature] of successful.entries()) {
     let tx: Awaited<ReturnType<Connection["getParsedTransaction"]>>;
     try {
-      tx = await connection.getParsedTransaction(signature.signature, { maxSupportedTransactionVersion: 0 });
+      tx = await connection.getParsedTransaction(signature.signature, { maxSupportedTransactionVersion: 1 });
     } catch (error) {
       if (error instanceof SolanaJSONRPCError && error.code === SolanaJSONRPCErrorCode.JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION) {
         missingTransactions++;
