@@ -8,8 +8,8 @@ interface RateLimit {
 }
 
 export function rateLimitResponse(request: Request, endpoint: string, limit: RateLimit, now = Date.now()): Response | null {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const ip = request.headers.get("x-real-ip")?.trim() || forwarded || "unknown";
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",").map((address) => address.trim()).filter(Boolean).pop();
+  const ip = request.headers.get("cf-connecting-ip")?.trim() || forwarded || "unknown";
   const ipKey = `${endpoint}:${ip}`;
   const ipEvents = (ipRequests.get(ipKey) ?? []).filter((timestamp) => now - timestamp < WINDOW_MS);
   const allEvents = (globalRequests.get(endpoint) ?? []).filter((timestamp) => now - timestamp < WINDOW_MS);

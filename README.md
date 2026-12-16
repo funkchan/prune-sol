@@ -6,7 +6,9 @@ Market data attribution: Data powered by [CoinGecko API](https://www.coingecko.c
 
 ## Live demo
 
-Visit [prune.selfhosters.me](https://prune.selfhosters.me). Leave the wallet empty or click **Explore demo data** to see the demo ledger.
+Visit [prune.selfhosters.me](https://prune.selfhosters.me). Judges can leave the wallet empty or click **Explore demo data** to see the full flow: overview, lot table, CSV export, and Form 8949 specimen. A live scan of your own wallet can take up to 45 seconds.
+
+TODO (funkchan): Example public wallet for a live scan: `<EXAMPLE_WALLET>`.
 
 ## How CoinGecko API is used
 
