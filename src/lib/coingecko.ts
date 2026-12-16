@@ -163,7 +163,7 @@ export class CoinGeckoClient {
       let candlePromise = this.historicalPrices.get(key);
       if (!candlePromise) {
         candlePromise = this.get<{ data: { attributes: { ohlcv_list: [number, number, number, number, number, number][] } } }>(
-          `/onchain/networks/solana/pools/${encodeURIComponent(address)}/ohlcv/day?aggregate=1&before_timestamp=${day + 86400}&limit=1&currency=usd&token=${encodeURIComponent(mint)}`,
+          `/onchain/networks/solana/pools/${encodeURIComponent(address)}/ohlcv/day?aggregate=1&before_timestamp=${day + 86400 - 1}&limit=1&currency=usd&token=${encodeURIComponent(mint)}`,
         ).then((data) => {
           const candle = data.data.attributes.ohlcv_list.find((item) => item[0] === day);
           return candle && Number.isFinite(candle[1]) && candle[1] > 0 ? candle[1] : null;

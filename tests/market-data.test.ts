@@ -25,8 +25,30 @@ test("CoinGecko switches to Demo headers and requests a matching daily candle", 
     assert.equal(calls[1].headers.get("x-cg-demo-api-key"), "test-key");
     assert.equal(calls.length, 4);
     assert.ok(calls.every((call) => call.revalidate === 900));
-    assert.match(calls[3].url, /before_timestamp=1735776000/);
+    assert.match(calls[3].url, /before_timestamp=1735775999/);
     assert.match(calls[3].url, /token=mint/);
+  } finally { globalThis.fetch = original; }
+});
+
+test("historical pricing excludes the next day's candle at the inclusive boundary", async () => {
+  const original = globalThis.fetch;
+  const day = 1735689600;
+  const requests: URL[] = [];
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    const before = Number(url.searchParams.get("before_timestamp"));
+    assert.ok(before === day + 86400 || before === day + 86400 - 1);
+    const candle = before === day + 86400
+      ? [day + 86400, 9, 10, 8, 9.5, 100]
+      : [day, 3.75, 4, 3, 3.9, 100];
+    return Response.json({ data: { attributes: { ohlcv_list: [candle] } } });
+  };
+  try {
+    const client = new CoinGeckoClient("boundary-test-key", "demo");
+    assert.equal(await client.priceAtTimestamp("pool", "mint", day + 600), 3.75);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].searchParams.get("before_timestamp"), String(day + 86400 - 1));
   } finally { globalThis.fetch = original; }
 });
 
